@@ -704,6 +704,82 @@ async def test_avatto_same_direction_continues_without_restarting(hass):
     assert cover.state == "closed"
 
 
+@pytest.mark.parametrize(("control", "start"), [("open", 100), ("close", 0)])
+def test_avatto_remote_measured_stop_ends_motion(control, start):
+    """A remote's stopped-position report supersedes its latched direction."""
+    config = get_config("avatto_roller_blinds")
+    ec = next(entity for entity in config.all_entities() if entity.entity == "cover")
+    dps = {"1": "stop", "2": start, "3": start}
+    cover = TuyaLocalCover(Mock(get_property=dps.get), ec)
+    cover.on_receive(dps, full_poll=True)
+
+    def receive(update, full_poll=False):
+        dps.update(update)
+        cover.on_receive(update, full_poll)
+
+    receive({"1": control})
+    assert cover.state == ("opening" if control == "open" else "closing")
+    receive({"3": 68})
+    assert (cover.state, cover.current_cover_position) == ("open", 32)
+    receive(dict(dps), full_poll=True)
+    assert (cover.state, cover.current_cover_position) == ("open", 32)
+
+
+async def test_avatto_remote_stop_does_not_revive_completed_target(hass):
+    """Reproduce a stopped blind at 32% with an old 70% target."""
+    config = get_config("avatto_roller_blinds")
+    ec = next(entity for entity in config.all_entities() if entity.entity == "cover")
+    dps = {"1": "stop", "2": 100, "3": 100}
+    device = Mock(get_property=dps.get)
+    cover = TuyaLocalCover(device, ec)
+    cover.hass = hass
+    cover.async_write_ha_state = Mock()
+    cover.on_receive(dps, full_poll=True)
+
+    def receive(update, full_poll=False):
+        dps.update(update)
+        cover.on_receive(update, full_poll)
+
+    device.async_set_properties = AsyncMock(side_effect=receive)
+    await cover.async_set_cover_position(70)
+    receive({"3": 30})
+    await hass.async_block_till_done()
+    assert (cover.state, cover.current_cover_position) == ("open", 70)
+
+    receive({"3": 68})
+    receive({"1": "stop", "2": 30, "3": 68, "7": "closing"}, full_poll=True)
+    await hass.async_block_till_done()
+    assert (cover.state, cover.current_cover_position) == ("open", 32)
+    device.async_set_properties.assert_awaited_once_with({"2": 30})
+
+
+@pytest.mark.parametrize("resume_queued", [False, True])
+async def test_avatto_remote_stop_cancels_pending_numeric_target(hass, resume_queued):
+    """A remote Stop must not resume a previous Home Assistant request."""
+    config = get_config("avatto_roller_blinds")
+    ec = next(entity for entity in config.all_entities() if entity.entity == "cover")
+    dps = {"1": "stop", "2": 100, "3": 100}
+    device = Mock(get_property=dps.get)
+    cover = TuyaLocalCover(device, ec)
+    cover.hass = hass
+    cover.async_write_ha_state = Mock()
+    cover.on_receive(dps, full_poll=True)
+
+    def receive(update, full_poll=False):
+        dps.update(update)
+        cover.on_receive(update, full_poll)
+
+    device.async_set_properties = AsyncMock(side_effect=receive)
+    await cover.async_set_cover_position(100)
+    if resume_queued:
+        receive({"3": 68})
+    receive({"1": "stop"})
+    receive({"3": 68})
+    await hass.async_block_till_done()
+    assert (cover.state, cover.current_cover_position) == ("open", 32)
+    device.async_set_properties.assert_awaited_once_with({"2": 0})
+
+
 def test_avatto_motion_feedback():
     """Resolve native stops and numeric targets from the motor's DP sequence."""
     config = get_config("avatto_roller_blinds")

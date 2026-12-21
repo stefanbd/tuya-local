@@ -167,6 +167,45 @@ class TuyaLocalCover(TuyaLocalEntity, CoverEntity):
         if not self._use_control_for_endpoints:
             return
 
+        control_id = self._control_dp.id
+        target_id = self._position_dp.id
+        if control_id in dps:
+            control = dps[control_id]
+            control_changed = (
+                self._last_control is not None and control != self._last_control
+            )
+            if control_changed or target_id not in dps:
+                self._motion_command = self._control_dp.get_value(self._device)
+                if self._restart_after_position_stop:
+                    # This profile sends HA commands through the numeric DP.
+                    # A fresh native command belongs to another controller and
+                    # supersedes any outstanding HA target or queued resume.
+                    self._request_id += 1
+                    self._requested_target = None
+                    if self._position_resume_task is not None:
+                        self._position_resume_task.cancel()
+                        self._position_resume_task = None
+                    self._position_stop_requested = self._motion_command == "stop"
+                    self._position_moving = self._motion_command in ("open", "close")
+            self._last_control = control
+            if self._stop_before_retarget and self._motion_command == "stop":
+                if self._stop_ack is not None and (not full_poll or control_changed):
+                    self._stop_ack.set()
+                elif control_changed and not self._retargeting:
+                    self._requested_target = None
+
+        if target_id in dps:
+            target = dps[target_id]
+            target_changed = (
+                self._last_target is not None and target != self._last_target
+            )
+            if control_id not in dps or (target_changed and not control_changed):
+                self._motion_command = "position"
+                if self._restart_after_position_stop:
+                    self._position_stop_requested = False
+                    self._position_moving = True
+            self._last_target = target
+
         if (
             self._restart_after_position_stop
             and self._currentpos_dp.id in dps
@@ -186,31 +225,12 @@ class TuyaLocalCover(TuyaLocalEntity, CoverEntity):
                     self._async_resume_position(self._request_id, target),
                     eager_start=False,
                 )
-
-        control_id = self._control_dp.id
-        target_id = self._position_dp.id
-        if control_id in dps:
-            control = dps[control_id]
-            control_changed = (
-                self._last_control is not None and control != self._last_control
-            )
-            if control_changed or target_id not in dps:
-                self._motion_command = self._control_dp.get_value(self._device)
-            self._last_control = control
-            if self._stop_before_retarget and self._motion_command == "stop":
-                if self._stop_ack is not None and (not full_poll or control_changed):
-                    self._stop_ack.set()
-                elif control_changed and not self._retargeting:
-                    self._requested_target = None
-
-        if target_id in dps:
-            target = dps[target_id]
-            target_changed = (
-                self._last_target is not None and target != self._last_target
-            )
-            if control_id not in dps or (target_changed and not control_changed):
-                self._motion_command = "position"
-            self._last_target = target
+            else:
+                # Remote operation may leave both command DPs latched. Once
+                # stopped, neither those values nor an exhausted HA request
+                # should keep reporting movement toward an obsolete target.
+                self._requested_target = None
+                self._motion_command = "stop"
 
         if (
             self._stop_before_retarget
