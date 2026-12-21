@@ -29,6 +29,8 @@ entities = "util.entities:main"
 [dependency-groups]
 dev = [
   "fuzzywuzzy",
+  # Match the Bluetooth fixture used by Home Assistant 2026.10.4.
+  "habluetooth==7.1.2",
   "infrared-protocols>=5.6",
   "levenshtein",
   "PyTurboJPEG~=1.8.0",
